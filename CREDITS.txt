@@ -1,0 +1,40 @@
+TDB BIKE LIFE - CREDITS
+By The Don Bro. Made with help from Claude.
+
+
+CUSTOM BIKES
+All custom bikes have been ported for fair use from https://www.gta5-mods.com/
+Full credit goes to the original authors of the models and liveries. I did not
+make them and I don't claim them as mine.
+
+  Yamaha YZ450F Supermoto             by: (name + link)
+  Suzuki RMZ 250                      by: (name + link)
+  Ducati Panigale V4 Speciale         by: (name + link)
+  2021 Ducati Superleggera V4         by: (name + link)
+  Yamaha YZF 450 ATV Monster Energy   by: (name + link)
+  Suzuki LTR 450 V2                   by: (name + link)
+  NRG                                 by: (name + link)
+
+
+ENGINE SOUNDS
+  YZ450F, YZ450F V2                   recordings from MX Bikes, by: (name + link)
+  CRF450R, CRF450R V2, CRF250R        by: (name + link)
+
+
+IS SOMETHING IN HERE YOURS?
+Message me and I'll credit you properly or take it out, your choice.
+  YouTube     @TheDonBro
+  Instagram   @TheDonBroo
+  TikTok      @TheDonBro
+  Facebook    facebook.com/TheDonBroYT
+
+
+TOOLS AND CODE
+  ViceHook, vicerpf and vicerpf-modloader by 0x000NULL (Ethan Aldrich)
+    https://github.com/0x000NULL  (MIT, see THIRD_PARTY_NOTICES.md)
+  Czft by Lqpv, used to convert the bikes
+    https://github.com/Lqpv/Czft
+
+
+This is a free fan-made mod. It is not made or endorsed by Rockstar Games,
+Take-Two, Yamaha, Suzuki, Ducati, Honda, Monster Energy or anyone else named here.
