@@ -2,7 +2,7 @@ TDB BIKE LIFE - CREDITS - By TheDonBro
 
 
 CUSTOM BIKES (More Coming Soon)
-All custom bikes have been ported for fair use from https://www.gta5-mods.com
+All custom bikes were ported from https://www.gta5-mods.com
 Full credit goes to the original authors of the models and liveries
 I did not make them, I just converted them to work in GTA 6...
 
@@ -39,4 +39,4 @@ TOOLS AND CODE
 
 
 This is a free, fan-made mod.
-It is not made or endorsed by Rockstar Games,
+It is not made or endorsed by Rockstar Games, Take-Two Interactive or any of the bike brands shown.
