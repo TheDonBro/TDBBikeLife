@@ -36,6 +36,12 @@ TOOLS AND CODE
     https://github.com/0x000NULL  (MIT, see THIRD_PARTY_NOTICES.md)
   Czft v1.7.0 by Lqpv - upgraded & english version by TheDonBro (Used to convert the bikes)
     https://github.com/Lqpv/Czft
+  VIctory Bogdy by ByBogdy - its published source showed how it reads textures, for the paint fix in 1.3
+    https://victorybogdy.xyz
+
+
+TESTING
+  ravenyuuu - tested the VIctory Bogdy v3.4.1 paint fix, build after build
 
 
 This is a free, fan-made mod.

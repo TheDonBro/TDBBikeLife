@@ -10,6 +10,14 @@ INSTALL
 
 Updating from an older version: copy everything over the old files. Your garage and settings stay.
 
+LAUNCHERS
+Tested on VODKA and VIctory Bogdy v3.4.1. Others may work too.
+Made for ViceHook. VISE is not tested: it has a ViceHook of its own, so don't install both.
+
+NEW IN 1.3
+- The custom bikes have the right paint on VIctory Bogdy v3.4.1.
+- bikes.log says more when the paint can't load.
+
 CUSTOM BIKES
 Vehicle Spawner > Custom Bikes. Click one and ride it.
 Yamaha YZ450F Supermoto, Suzuki RMZ 250, two Ducati V4s, two 450 quads and the NRG moped.
@@ -58,5 +66,6 @@ Delete TDBBikeLife.asi and the TDBBikeLife folder.
 
 PROBLEMS
 Send ViceHook.log from the mods folder, and bikes.log from the TDBBikeLife folder if it is there.
+Say which launcher you use and its version.
 
 Credits are in CREDITS.txt. Socials: YouTube @TheDonBro, TikTok @TheDonBro, Instagram @TheDonBroo

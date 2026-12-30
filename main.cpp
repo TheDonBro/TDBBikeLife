@@ -27,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -8374,7 +8375,7 @@ namespace {
         const HANDLE any = FindFirstFileA((g_bkDir + "\\Bikes\\*").c_str(), &fd);
         if (any == INVALID_HANDLE_VALUE) { return; }       // no bikes folder: nothing of this runs, and the game is left alone
         FindClose(any);
-        BkLog("TDB Bike Life, bikes of its own (build 31)");
+        BkLog("TDB Bike Life, bikes of its own (build 35)");
         if (GetModuleHandleA("carloader.dll")) { BkLog("STOPPED: carloader.dll runs too. Two loaders can't both change the game's list of vehicles, so this one stays out"); return; }
         if (!BkRead()) { return; }
         g_bk = static_cast<BkTable*>(VirtualAlloc(nullptr, sizeof(BkTable), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -8464,52 +8465,390 @@ namespace {
     }
     struct BkGuid { uint32_t a; uint16_t b, c; uint8_t d[8]; };
     constexpr BkGuid kBkStorage = { 0x62959d11, 0xd45f, 0x4884,{ 0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae } };
-    // The game's DStorageGetFactory, from the place its import names
+    // Where the game keeps the address of DStorageGetFactory, as game+this. It is the same under every launcher, as long as the
+    // game is the same one, so it goes with that one's build. From the log of a launcher where the paint works ("paint: storage slot game+0x...")
+    constexpr uint32_t kBkStorageSlot = 0x6793FB8, kBkStorageBuild = 1794606036;      // Xbox Series 1.0.2.1
+    bool BkIsCode(uint64_t at) {
+        MEMORY_BASIC_INFORMATION m{};
+        return at > 0x10000 && VirtualQuery(reinterpret_cast<const void*>(at), &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT
+            && (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0 && (m.Protect & PAGE_GUARD) == 0;
+    }
+    // Goes over the game in memory. LOOK gets each piece of it, and says true to stop
+    template <class F> void BkOverGame(uint64_t base, uint64_t size, F look) {
+        constexpr size_t kPiece = 0x100000, kMore = 64;      // each piece runs a little into the next, so nothing is cut in two
+        std::vector<uint8_t> b(kPiece + kMore);
+        for (uint64_t at = 0; at < size; at += kPiece) {
+            const size_t want = static_cast<size_t>(ValMin<uint64_t>(kPiece + kMore, size - at));
+            if (SeatPeek(base + at, b.data(), want)) { if (look(at, b.data(), want)) { return; } continue; }
+            for (size_t p = 0; p < want; p += 0x1000) {      // part of it can't be read: page by page, with what can't as zeros
+                const size_t n = ValMin<size_t>(0x1000, want - p);
+                if (!SeatPeek(base + at + p, b.data() + p, n)) { std::memset(b.data() + p, 0, n); }
+            }
+            if (look(at, b.data(), want)) { return; }
+        }
+    }
+    // The game's DStorageGetFactory, from the place its import names. Some launchers (Bogdy 3.4.1) don't leave the start of the game
+    // in memory as it was, so the list of imports can't be found from there: then it is looked for by what is in it
     void* BkStorageGetter() {
         const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
         const uint64_t base = baseOf ? static_cast<uint64_t>(baseOf()) : 0;
         const auto u32 = [](uint64_t at) { uint32_t v = 0; SeatPeek(at, &v, 4); return v; };
         const auto text = [](uint64_t at, char* to, size_t n) { for (size_t i = 0; i + 1 < n; ++i) { if (!SeatPeek(at + i, to + i, 1) || !to[i]) { to[i] = 0; return; } } to[n - 1] = 0; };
-        if (!base) { return nullptr; }
-        const uint64_t nt = base + u32(base + 0x3C);
-        const uint32_t size = u32(nt + 0x50), dir = u32(nt + 0x90);
-        if (!dir) { return nullptr; }
+        if (!base) { BkLog("paint: ViceHook does not say where the game is"); return nullptr; }
+        const auto slot = [&](uint64_t rva, const char* how) -> void* {
+            uint64_t to = 0;
+            if (!SeatPeek(base + rva, &to, 8) || !BkIsCode(to)) { BkLog("paint: storage slot game+0x%llX (%s) holds %llX, which is no function", static_cast<unsigned long long>(rva), how, static_cast<unsigned long long>(to)); return nullptr; }
+            char m[160] = {};
+            sprintf_s(m, sizeof(m), "TDBBike paint: storage slot game+0x%llX (%s)", static_cast<unsigned long long>(rva), how);
+            logLine(m);
+            BkLog("%s", m + 8);
+            return reinterpret_cast<void*>(to);
+            };
+        const uint32_t pe = u32(base + 0x3C);
+        const uint64_t nt = base + pe;
+        const bool head = pe > 0 && pe < 0x1000 && u32(nt) == 0x4550;
+        const uint32_t dir = head ? u32(nt + 0x90) : 0;
+        uint32_t size = head ? u32(nt + 0x50) : 0;
+        if (size < 0x100000 || size > 0x20000000) { size = 0xB06D000; }
         // the runner may point past the entries once they are filled in: back to the first
         const auto dll = [&](uint64_t d, char* name) { const uint32_t n = u32(d + 12); if (!n || n >= size || !u32(d + 16)) { return false; } text(base + n, name, 64); const size_t l = std::strlen(name); return l > 4 && l < 63 && _stricmp(name + l - 4, ".dll") == 0; };
         char name[64] = {};
-        uint64_t d = base + dir;
-        for (int back = 0; back < 4096 && dll(d - 20, name); ++back) { d -= 20; }
-        for (int i = 0; i < 4096 && dll(d, name); ++i, d += 20) {
-            if (_stricmp(name, "XCRDAPI.dll") != 0) { continue; }
-            const uint32_t names = u32(d) ? u32(d) : u32(d + 16);
-            for (int k = 0; k < 4096; ++k) {
-                uint64_t n = 0;
-                if (!SeatPeek(base + names + 8 * k, &n, 8) || !n) { break; }
-                if ((n >> 63) || n >= size) { continue; }
-                char fn[64] = {};
-                text(base + n + 2, fn, sizeof(fn));
-                uint64_t to = 0;
-                if (std::strcmp(fn, "DStorageGetFactory") == 0 && SeatPeek(base + u32(d + 16) + 8 * k, &to, 8)) { return reinterpret_cast<void*>(to); }
+        int dlls = 0;
+        if (dir && dir < size) {
+            uint64_t d = base + dir;
+            for (int back = 0; back < 4096 && dll(d - 20, name); ++back) { d -= 20; }
+            for (int i = 0; i < 4096 && dll(d, name); ++i, d += 20) {
+                ++dlls;
+                if (_stricmp(name, "XCRDAPI.dll") != 0) { continue; }
+                const uint32_t names = u32(d) ? u32(d) : u32(d + 16);
+                for (int k = 0; k < 4096; ++k) {
+                    uint64_t n = 0;
+                    if (!SeatPeek(base + names + 8 * k, &n, 8) || !n) { break; }
+                    if ((n >> 63) || n >= size) { continue; }
+                    char fn[64] = {};
+                    text(base + n + 2, fn, sizeof(fn));
+                    if (std::strcmp(fn, "DStorageGetFactory") == 0) { if (void* const to = slot(u32(d + 16) + 8ull * k, "import list")) { return to; } }
+                }
             }
         }
-        return nullptr;
+        char exe[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        const char* const cut = std::strrchr(exe, '\\');
+        BkLog("paint: the import list did not have the storage (%s, header %s, list at %X, %d dlls). Looking another way", cut ? cut + 1 : exe, head ? "there" : "gone", dir, dlls);
+        // the name itself, then the list of names it is in, then the entry that has that list
+        static const char kName[] = "DStorageGetFactory";
+        std::vector<uint64_t> named, listed;
+        BkOverGame(base, size, [&](uint64_t at, const uint8_t* b, size_t n) {
+            for (size_t i = 2; i + sizeof(kName) <= n; ++i) {
+                const void* const p = std::memchr(b + i, 'D', n - sizeof(kName) + 1 - i);
+                if (!p) { break; }
+                i = static_cast<size_t>(static_cast<const uint8_t*>(p) - b);
+                if (std::memcmp(p, kName, sizeof(kName)) == 0 && (named.empty() || named.back() != at + i - 2)) { named.push_back(at + i - 2); }
+            }
+            return named.size() > 8;
+            });
+        if (!named.empty()) {
+            BkOverGame(base, size, [&](uint64_t at, const uint8_t* b, size_t n) {
+                for (size_t i = 0; i + 8 <= n; i += 8) {
+                    uint64_t v = 0;
+                    std::memcpy(&v, b + i, 8);
+                    if (v && v < size && std::find(named.begin(), named.end(), v) != named.end() && (listed.empty() || listed.back() < at + i)) { listed.push_back(at + i); }
+                }
+                return listed.size() > 32;
+                });
+        }
+        struct List { uint64_t first; uint32_t k; };
+        std::vector<List> lists;
+        for (const uint64_t at : listed) {
+            List l{ at, 0 };
+            uint64_t v = 0;
+            while (l.k < 4096 && l.first >= 8 && SeatPeek(base + l.first - 8, &v, 8) && v && ((v >> 63) || v < size)) { l.first -= 8; ++l.k; }
+            lists.push_back(l);
+        }
+        void* found = nullptr;
+        if (!lists.empty()) {
+            BkOverGame(base, size, [&](uint64_t at, const uint8_t* b, size_t n) {
+                for (size_t i = 0; i + 20 <= n && !found; i += 4) {
+                    uint32_t e[5] = {};
+                    std::memcpy(e, b + i, 4);
+                    if (!e[0]) { continue; }
+                    for (const List& l : lists) {
+                        if (e[0] != l.first) { continue; }
+                        std::memcpy(e, b + i, sizeof(e));
+                        char of[64] = {};
+                        if (e[4] && e[4] < size && (e[4] & 7) == 0 && dll(base + at + i, of)) { found = slot(e[4] + 8ull * l.k, "looked for"); }
+                        if (found) { break; }
+                    }
+                }
+                return found != nullptr;
+                });
+        }
+        if (!found) {
+            BkLog("paint: looked for it: %zu names, %zu lists, no entry that works", named.size(), lists.size());
+            const auto version = VhProc<uint32_t(*)()>("getGameVersion");
+            const uint32_t build = version ? version() : 0;
+            if (build == kBkStorageBuild) { found = slot(kBkStorageSlot, "known place"); }
+            else { BkLog("paint: the known place is of another build of the game than this one (%u)", build); }
+        }
+        return found;
+    }
+    // Launchers differ in how they take the question. Most give the storage whatever id is asked for, but a stricter one wants the
+    // right one, or a queue of a proper size. So it is asked in each way there is, the way the game itself asks included
+    int32_t BkAskFactory(void* get, const BkGuid* id, void** out) {
+        __try { return reinterpret_cast<int32_t(*)(const BkGuid*, void**)>(get)(id, out); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { *out = nullptr; return static_cast<int32_t>(0xDEADDEAD); }
+    }
+    struct BkQueueWant { uint64_t source; uint16_t room; int8_t priority; const char* name; uint64_t none; };
+    int32_t BkAskQueue(void* factory, const BkQueueWant* want, const BkGuid* id, void** out) {
+        __try { return reinterpret_cast<int32_t(*)(void*, const BkQueueWant*, const BkGuid*, void**)>((*static_cast<void***>(factory))[10])(factory, want, id, out); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { *out = nullptr; return static_cast<int32_t>(0xDEADDEAD); }
+    }
+    std::vector<BkGuid> g_bkIds;
+    void BkAddId(const BkGuid& id) {
+        for (const BkGuid& g : g_bkIds) { if (std::memcmp(&g, &id, sizeof(id)) == 0) { return; } }
+        g_bkIds.push_back(id);
+    }
+    std::string BkHex(uint64_t at, size_t n) {
+        std::string t;
+        for (size_t i = 0; i < n; ++i) { uint8_t c = 0; char h[4] = {}; if (!SeatPeek(at + i, &c, 1)) { break; } sprintf_s(h, sizeof(h), "%02X ", c); t += h; }
+        return t;
+    }
+    std::string BkIdText(const BkGuid& g) {
+        char t[64] = {};
+        sprintf_s(t, sizeof(t), "%08X-%04X-%04X-%02X%02X%02X%02X%02X%02X%02X%02X", g.a, g.b, g.c, g.d[0], g.d[1], g.d[2], g.d[3], g.d[4], g.d[5], g.d[6], g.d[7]);
+        return t;
+    }
+    bool BkIsObject(uint64_t at, int functions) {        // something with a table of that many functions
+        uint64_t table = 0, f = 0;
+        if (at < 0x10000 || (at & 7) || !SeatPeek(at, &table, 8) || table < 0x10000 || (table & 7)) { return false; }
+        for (int i = 0; i < functions; ++i) { if (!SeatPeek(table + 8ull * i, &f, 8) || !BkIsCode(f)) { return false; } }
+        return true;
+    }
+    // Where the game asks for its storage: the id it uses, and where it keeps what it got
+    void BkHowTheGameAsks(uint64_t base, uint64_t slot, std::vector<uint64_t>& kept) {
+        constexpr uint64_t kSize = 0xB06D000;
+        std::vector<uint64_t> calls, jumps;
+        BkOverGame(base, kSize, [&](uint64_t at, const uint8_t* b, size_t n) {
+            for (size_t i = 0; i + 6 <= n; ++i) {
+                if (b[i] != 0xFF || (b[i + 1] != 0x15 && b[i + 1] != 0x25)) { continue; }
+                int32_t far32 = 0;
+                std::memcpy(&far32, b + i + 2, 4);
+                if (at + i + 6 + static_cast<int64_t>(far32) != slot) { continue; }
+                std::vector<uint64_t>& to = b[i + 1] == 0x15 ? calls : jumps;
+                if (to.empty() || to.back() < at + i) { to.push_back(at + i); }
+            }
+            return calls.size() > 8;
+            });
+        if (!jumps.empty()) {        // called by way of a jump
+            BkOverGame(base, kSize, [&](uint64_t at, const uint8_t* b, size_t n) {
+                for (size_t i = 0; i + 5 <= n; ++i) {
+                    if (b[i] != 0xE8) { continue; }
+                    int32_t far32 = 0;
+                    std::memcpy(&far32, b + i + 1, 4);
+                    const uint64_t to = at + i + 5 + static_cast<int64_t>(far32);
+                    for (const uint64_t j : jumps) { if ((to == j || to + 1 == j) && std::find(calls.begin(), calls.end(), at + i) == calls.end()) { calls.push_back(at + i); } }
+                }
+                return calls.size() > 8;
+                });
+        }
+        BkLog("paint: the game asks for its storage in %zu places, %zu by way of a jump", calls.size(), jumps.size());
+        for (const uint64_t c : calls) {
+            uint8_t b[64] = {};
+            if (c < sizeof(b) || !SeatPeek(base + c - sizeof(b), b, sizeof(b))) { continue; }
+            uint64_t id = 0, to = 0;
+            for (size_t i = 0; i + 7 <= sizeof(b); ++i) {      // lea rcx / lea rdx, the last of each before the call
+                if (b[i] != 0x48 || b[i + 1] != 0x8D || (b[i + 2] != 0x0D && b[i + 2] != 0x15)) { continue; }
+                int32_t far32 = 0;
+                std::memcpy(&far32, b + i + 3, 4);
+                (b[i + 2] == 0x0D ? id : to) = c - sizeof(b) + i + 7 + static_cast<int64_t>(far32);
+            }
+            BkGuid g{};
+            const bool has = id && id < kSize && SeatPeek(base + id, &g, sizeof(g)) && g.a != 0;
+            if (has) { BkAddId(g); }
+            uint64_t what = 0;
+            if (to && to < kSize && SeatPeek(base + to, &what, 8) && what) { kept.push_back(what); }
+            BkLog("paint: asked at game+%llX: id %s, kept at game+%llX (%llX)", static_cast<unsigned long long>(c), has ? BkIdText(g).c_str() : "not seen", static_cast<unsigned long long>(to), static_cast<unsigned long long>(what));
+            BkLog("paint:   before: %s", BkHex(base + c - 48, 48).c_str());
+            BkLog("paint:   from there: %s", BkHex(base + c, 80).c_str());
+        }
+    }
+    // ---- Launchers with an engine of their own (VIctory Bogdy 3.4.1 and others like it) have no storage at all: DStorageGetFactory says
+    // "not there" (80004001), and the game's own functions for reading lead to the launcher's. The game asks one of those for a part of a
+    // file by its place in what is unpacked, and the same streams can also take bytes from memory. So where one of our pieces is asked
+    // for, the part is split there, and the piece is put into the stream from our memory. How the launcher takes these calls is known
+    // from its published source; the addresses are of the game's build 1.0.2.1.
+    constexpr uint32_t kBkNativePart = 0x28C9730, kBkNativePiece = 0x28C9680;
+    using FnBkNativePart = uint64_t(*)(uint64_t, uint8_t*, const uint8_t*, uint64_t, uint64_t, uint64_t, uint64_t);
+    using FnBkNativePiece = uint64_t(*)(uint64_t, uint8_t*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint8_t);
+    FnBkNativePart g_bkNativePart = nullptr;
+    FnBkNativePiece g_bkNativePiece = nullptr;
+    struct BkPaintBlock { uint64_t first, size; const BkPiece* piece; };
+    std::shared_mutex g_bkBlocksLock;
+    std::map<const uint8_t*, std::vector<BkPaintBlock>> g_bkBlocks;       // of each file the game reads parts of: which are ours. Never changed once in
+    std::atomic<uint32_t> g_bkStrange{ 0 };
+    // A packed file's list: a word for each block and one for the end. Where it is in the file, how it is packed, where it is once unpacked
+    std::vector<BkPaintBlock> BkFindBlocks(const uint8_t* file) {
+        std::vector<BkPaintBlock> mine;
+        const uint64_t at = reinterpret_cast<uint64_t>(file);
+        uint64_t table = 0;
+        uint32_t n = 0;
+        if (!SeatPeek(at + 0x20, &table, 8) || !SeatPeek(at + 0x28, &n, 4) || !table || n < 2 || n > 0x400000) { return mine; }
+        std::vector<uint64_t> words(n);
+        if (!SeatPeek(table, words.data(), words.size() * 8)) { return mine; }
+        const auto place = [](uint64_t w) { return (w & 0x3FFFFFF) * 256; };
+        const auto first = [](uint64_t w) { return (w >> 30 & 0x3FFFFF) * 4096; };
+        size_t fits = 0;
+        for (uint32_t i = 0; i + 1 < n; ++i) {
+            const uint64_t w = words[i], next = words[i + 1];
+            if (first(next) <= first(w)) { continue; }
+            const uint64_t offset = place(w), size = first(next) - first(w);
+            for (auto p = std::lower_bound(g_bkPieces.begin(), g_bkPieces.end(), offset, [](const BkPiece& a, uint64_t o) { return a.offset < o; }); p != g_bkPieces.end() && p->offset == offset; ++p) {
+                if (p->size != size || (size & 15) || size >= 0x10000000) { continue; }
+                const uint64_t stored = place(next) > offset ? place(next) - offset : 0;
+                fits += (stored > p->stored ? stored - p->stored : p->stored - stored) < 0x2000 ? 1 : 0;
+                mine.push_back(BkPaintBlock{ first(w), size, &*p });
+                break;
+            }
+        }
+        // the same place and size in another file is another thing: there, the packed sizes would not be the same too
+        if (fits == 0 || fits * 2 < mine.size()) { mine.clear(); }
+        if (!mine.empty()) { BkLog("paint: a file of the game's with %u blocks has %zu of our pieces (%zu fit)", n - 1, mine.size(), fits); }
+        return mine;
+    }
+    const std::vector<BkPaintBlock>& BkBlocksOf(const uint8_t* file) {
+        {
+            const std::shared_lock<std::shared_mutex> hold(g_bkBlocksLock);
+            const auto it = g_bkBlocks.find(file);
+            if (it != g_bkBlocks.end()) { return it->second; }
+        }
+        std::vector<BkPaintBlock> found = BkFindBlocks(file);
+        const std::unique_lock<std::shared_mutex> hold(g_bkBlocksLock);
+        return g_bkBlocks.emplace(file, std::move(found)).first->second;
+    }
+    uint64_t BkOnNativePart(uint64_t device, uint8_t* stream, const uint8_t* file, uint64_t at, uint64_t to, uint64_t further, uint64_t bytes) {
+        ++g_bkAsked;
+        if (!stream || !file || !bytes) { return g_bkNativePart(device, stream, file, at, to, further, bytes); }
+        const std::vector<BkPaintBlock>& ours = BkBlocksOf(file);
+        if (ours.empty()) { return g_bkNativePart(device, stream, file, at, to, further, bytes); }
+        uint64_t tag = 0;
+        int32_t memory = 0;
+        std::memcpy(&tag, stream, 8);
+        std::memcpy(&memory, stream + 0x0C, 4);
+        if (tag != 0x6D736473 || memory != 0) { ++g_bkStrange; return g_bkNativePart(device, stream, file, at, to, further, bytes); }     // not the kind of stream this knows
+        const uint64_t end = at + bytes;
+        uint64_t done = at;
+        for (auto b = std::lower_bound(ours.begin(), ours.end(), at, [](const BkPaintBlock& x, uint64_t v) { return x.first < v; }); b != ours.end() && b->first + b->size <= end; ++b) {
+            if (b->first < done) { continue; }
+            if (b->first > done) { g_bkNativePart(device, stream, file, done, to, further + (done - at), b->first - done); }
+            // one piece, not packed, of a stream from memory. The word says how long it is: there, and once it is in its place
+            const int32_t fromMemory = 1;
+            std::memcpy(stream + 0x0C, &fromMemory, 4);
+            g_bkNativePiece(device, stream, reinterpret_cast<uint64_t>(b->piece->bytes), 0, to, further + (b->first - at), b->size << 24 | b->size, 4);
+            std::memcpy(stream + 0x0C, &memory, 4);
+            done = b->first + b->size;
+            if (g_bkGave.fetch_add(1) < 24) { BkLog("paint: GIVEN to the launcher: %llX bytes for the piece at %llX", static_cast<unsigned long long>(b->size), static_cast<unsigned long long>(b->piece->offset)); }
+        }
+        if (done == at) { return g_bkNativePart(device, stream, file, at, to, further, bytes); }
+        if (done < end) { g_bkNativePart(device, stream, file, done, to, further + (done - at), end - done); }
+        return 1;
+    }
+    bool BkNativeStart(const FnBkHook hook) {
+        const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
+        const auto version = VhProc<uint32_t(*)()>("getGameVersion");
+        const uint64_t base = baseOf ? static_cast<uint64_t>(baseOf()) : 0;
+        if (!base || !version || version() != kBkStorageBuild) { BkLog("paint: this launcher has no storage, and the build of the game is not the one that is known"); return false; }
+        for (const uint32_t rva : { kBkNativePart, kBkNativePiece }) {      // both have to lead to the launcher's own
+            uint8_t b[2] = {};
+            const bool there = SeatPeek(base + rva, b, 2) && (b[0] == 0xE9 || (b[0] == 0xFF && b[1] == 0x25) || (b[0] == 0x48 && b[1] == 0xB8));
+            if (!there) { BkLog("paint: this launcher has no storage, and reads another way than those that are known (game+%X: %s)", rva, BkHex(base + rva, 16).c_str()); return false; }
+        }
+        std::sort(g_bkPieces.begin(), g_bkPieces.end(), [](const BkPiece& a, const BkPiece& b) { return a.offset < b.offset; });
+        g_bkNativePiece = reinterpret_cast<FnBkNativePiece>(base + kBkNativePiece);
+        if (!hook(g_hModule, reinterpret_cast<void*>(base + kBkNativePart), reinterpret_cast<void*>(&BkOnNativePart), reinterpret_cast<void**>(&g_bkNativePart), nullptr, 0)) { BkLog("PROBLEM: paint: the launcher's reading could not be hooked"); return false; }
+        BkLog("paint: this launcher reads the game's files itself. Watching that, %zu pieces", g_bkPieces.size());
+        char m[128] = {};
+        sprintf_s(m, sizeof(m), "TDBBike paint: on, by the launcher's own reading, watching for %zu pieces", g_bkPieces.size());
+        logLine(m);
+        return true;
     }
     bool BkStorageStart() {
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         void* const get = BkStorageGetter();
-        if (!get || !hook) { BkLog("paint: the game's storage was not found"); return false; }
-        if (reinterpret_cast<int32_t(*)(const BkGuid*, void**)>(get)(&kBkStorage, &g_bkFactory) < 0 || !g_bkFactory) { BkLog("paint: the storage gave nothing"); return false; }
+        if (!get || !hook) {
+            BkLog("PROBLEM: paint: the game's storage was not found, so the custom bikes will have the wrong paint");
+            logLine("TDBBike paint: the game's storage was not found under this launcher, so the custom bikes will have the wrong paint");
+            return false;
+        }
+        g_bkIds.clear();
+        BkAddId(kBkStorage);
+        int32_t answer = 0;
+        const auto askAll = [&](size_t from) {
+            for (size_t i = from; i < g_bkIds.size() && !g_bkFactory; ++i) {
+                void* got = nullptr;
+                const int32_t r = answer = BkAskFactory(get, &g_bkIds[i], &got);
+                if (r >= 0 && got) { g_bkFactory = got; }
+                if (!g_bkFactory || i > 0) { BkLog("paint: storage asked for as %s: %08X, %s", BkIdText(g_bkIds[i]).c_str(), static_cast<unsigned>(r), got ? "given" : "nothing"); }
+            }
+            };
+        g_bkFactory = nullptr;
+        askAll(0);
+        if (!g_bkFactory && answer == static_cast<int32_t>(0x80004001) && BkNativeStart(hook)) { return true; }
+        std::vector<uint64_t> kept;
+        bool looked = false;
+        const auto look = [&] {
+            if (looked) { return; }
+            looked = true;
+            const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
+            const uint64_t base = baseOf ? static_cast<uint64_t>(baseOf()) : 0;
+            if (base) { BkHowTheGameAsks(base, kBkStorageSlot, kept); }
+            // the ids of the PC's own storage, its queue and its file, and the one that everything has
+            BkAddId(BkGuid{ 0x6924ea0c, 0xc3cd, 0x4826,{ 0xb1, 0x0a, 0xf6, 0x4f, 0x4e, 0xd9, 0x27, 0xc1 } });
+            BkAddId(BkGuid{ 0xcfdbd83f, 0x9e06, 0x4fda,{ 0x8e, 0xa5, 0x69, 0x04, 0x21, 0x37, 0xf4, 0x9b } });
+            BkAddId(BkGuid{ 0x5de95e7b, 0x955a, 0x4868,{ 0xa7, 0x3c, 0x24, 0x3b, 0x29, 0xf4, 0xb8, 0xda } });
+            BkAddId(BkGuid{ 0x00000000, 0x0000, 0x0000,{ 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } });
+            };
+        if (!g_bkFactory) {
+            BkLog("paint: what answers starts with %s", BkHex(reinterpret_cast<uint64_t>(get), 64).c_str());
+            look();
+            askAll(1);
+            for (const uint64_t k : kept) { if (!g_bkFactory && BkIsObject(k, 11)) { g_bkFactory = reinterpret_cast<void*>(k); BkLog("paint: using the storage that the game has already"); } }
+        }
+        if (!g_bkFactory) {
+            BkLog("PROBLEM: paint: the storage gave nothing, whatever it was asked");
+            logLine("TDBBike paint: this launcher does not give its storage, so the custom bikes will have the wrong paint. bikes.log says more");
+            return false;
+        }
         // a queue of ours, only to see the functions of one
-        struct { uint64_t source; uint16_t room; int8_t priority; const char* name; uint64_t none; } want{ 0, 16, 0, "tdb bike life", 0 };
         void* queue = nullptr;
-        if (BkCall<int32_t>(g_bkFactory, 10, static_cast<const void*>(&want), &kBkStorage, &queue) < 0 || !queue) { BkLog("paint: the storage made no queue"); return false; }
+        const auto makeQueue = [&](size_t from) {
+            for (size_t i = from; i < g_bkIds.size() && !queue; ++i) {
+                for (const uint16_t room : { static_cast<uint16_t>(16), static_cast<uint16_t>(128) }) {
+                    const BkQueueWant want{ 0, room, 0, "tdb bike life", 0 };
+                    void* got = nullptr;
+                    const int32_t r = BkAskQueue(g_bkFactory, &want, &g_bkIds[i], &got);
+                    if (r >= 0 && got && BkIsObject(reinterpret_cast<uint64_t>(got), 9)) { queue = got; }
+                    if (!queue || i > 0 || room > 16) { BkLog("paint: queue of %u asked for as %s: %08X, %s", room, BkIdText(g_bkIds[i]).c_str(), static_cast<unsigned>(r), queue ? "given" : "nothing"); }
+                    if (queue) { break; }
+                }
+            }
+            };
+        makeQueue(0);
+        if (!queue && !looked) { const size_t had = g_bkIds.size(); look(); makeQueue(had); }
+        if (!queue) {
+            BkLog("PROBLEM: paint: the storage made no queue");
+            logLine("TDBBike paint: this launcher's storage made no queue, so the custom bikes will have the wrong paint. bikes.log says more");
+            return false;
+        }
         BkOpenPaint();
         void* const enqueue = (*static_cast<void***>(queue))[3];
         BkCall<void>(queue, 8);
         BkCall<uint32_t>(queue, 2);
         std::sort(g_bkPieces.begin(), g_bkPieces.end(), [](const BkPiece& a, const BkPiece& b) { return a.offset < b.offset; });
-        if (!hook(g_hModule, enqueue, reinterpret_cast<void*>(&BkOnEnqueue), reinterpret_cast<void**>(&g_bkEnqueue), nullptr, 0)) { BkLog("paint: the storage could not be hooked"); return false; }
+        if (!hook(g_hModule, enqueue, reinterpret_cast<void*>(&BkOnEnqueue), reinterpret_cast<void**>(&g_bkEnqueue), nullptr, 0)) { BkLog("PROBLEM: paint: the storage could not be hooked"); return false; }
         BkLog("paint: watching the game's storage, %zu pieces", g_bkPieces.size());
+        char m[96] = {};
+        sprintf_s(m, sizeof(m), "TDBBike paint: on, watching for %zu pieces", g_bkPieces.size());
+        logLine(m);
         return true;
     }
 
@@ -8520,7 +8859,8 @@ namespace {
         for (const BkPaintFile& f : g_bkPainted) {
             void* file = nullptr;
             const std::wstring wide = BkWide(f.path);
-            const int32_t r = BkCall<int32_t>(g_bkFactory, 4, wide.c_str(), &kBkStorage, &file);
+            int32_t r = -1;
+            for (const BkGuid& id : g_bkIds) { file = nullptr; r = BkCall<int32_t>(g_bkFactory, 4, wide.c_str(), &id, &file); if (r >= 0 && file) { break; } }
             BkLog("paint: its file opened by the storage: %s (%08X)", r >= 0 && file ? "yes" : "no", static_cast<unsigned>(r));
             if (r < 0 || !file) { continue; }
             for (BkPiece& p : g_bkPieces) { if (p.bytes >= f.at && p.bytes < f.at + f.size) { p.file = file; } }
@@ -8588,7 +8928,7 @@ namespace {
         ULONGLONG n = 0;
         for (const int id : g_bkSwaps) { const int r = reads ? reads(id) : 0; n += r > 0 ? r : 0; }
         n += g_bkGave.load();
-        if (n != s_reads) { s_reads = n; BkLog("paint: the game has read our pieces %llu times", n); }
+        if (n != s_reads) { if (s_reads == 0) { logLine("TDBBike paint: the game has taken the first of our pieces"); } s_reads = n; BkLog("paint: the game has read our pieces %llu times", n); }
         // a bike has been out for a while and all is well: the log has done its job
         static ULONGLONG s_out = 0;
         if (g_bkGave > 0 && s_out == 0) { s_out = now; }
@@ -8599,7 +8939,8 @@ namespace {
         for (uint32_t i = 0; g_bk && i < g_bk->n && !out; ++i) { out = g_bkGiven[i].load(); }
         if (out && s_look < 4) {
             ++s_look;
-            BkLog("paint: %u reads so far: %u from memory, %u to pages, %u packed, %u plain", g_bkAsked.load(), g_bkKind[0].load(), g_bkKind[1].load(), g_bkKind[2].load(), g_bkKind[3].load());
+            if (g_bkNativePart) { BkLog("paint: %u parts of files asked for so far, %u of our pieces given, %u streams of another kind", g_bkAsked.load(), g_bkGave.load(), g_bkStrange.load()); }
+            else BkLog("paint: %u reads so far: %u from memory, %u to pages, %u packed, %u plain", g_bkAsked.load(), g_bkKind[0].load(), g_bkKind[1].load(), g_bkKind[2].load(), g_bkKind[3].load());
         }
     }
 
@@ -9322,7 +9663,7 @@ namespace {
 
     void ScriptMain() {
         LoadConfig();
-        logLine("TDBBike: build 31 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
+        logLine("TDBBike: build 35 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
         SeatMoverStart();
         SoundsRead();
         EngGuardStart();
