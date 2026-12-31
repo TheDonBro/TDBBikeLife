@@ -10,7 +10,6 @@ I did not make them, I just converted them to work in GTA 6...
   Suzuki RMZ 250                      by: https://www.gta5-mods.com/users/RkrdM
   Ducati Panigale V4 Speciale         by: https://www.gta5-mods.com/users/Twatchai
   2021 Ducati Superleggera V4         by: https://www.gta5-mods.com/users/galen_
-  Ducati v4 Sound					  by: https://www.gta5-mods.com/users/KCMIR0
   Yamaha YZF 450 ATV Monster Energy   by: https://www.gta5-mods.com/users/RkrdM
   Suzuki LTR 450 V2                   by: https://www.gta5-mods.com/users/RkrdM
   NRG                                 by: https://www.gta5-mods.com/users/frank_l59
@@ -18,10 +17,11 @@ I did not make them, I just converted them to work in GTA 6...
 
 ENGINE SOUNDS
   YZ450F, YZ450F V2, CRF450R, CRF450R V2, CRF250R - recordings from MX Bikes, by: https://mxb-mods.com/user/higgo
+  Ducati V4 - by: https://www.gta5-mods.com/users/KCMIR0
 
 
 IS SOMETHING IN HERE YOURS?
-Message me and I'll credit you properly, but I think thats everyone!
+Message me and I'll credit you properly, but I think that's everyone!
 
 My socials:
 
@@ -43,6 +43,7 @@ TOOLS AND CODE
 TESTING
   ravenyuuu - tested the VIctory Bogdy v3.4.1 paint fix, build after build
   I--Am--Legend920 - tested VISE support for 1.4 and helped track down the crash
+  !A_K_гери - tested the fix for other mods in 1.5
 
 
 This is a free, fan-made mod.

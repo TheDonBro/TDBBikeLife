@@ -1,5 +1,5 @@
-TDB BIKE LIFE by The Don Bro
-============================
+TDB BIKE LIFE v1.5 by The Don Bro
+=================================
 
 For GTA 6 story mode on PC, game build 1.0.2.1. Offline only.
 
@@ -15,10 +15,17 @@ With VISE
 
 Then start the game and open the menu with F1, or RB + X on a pad.
 
-Updating from an older version: copy everything over the old files. Your garage and settings stay.
+UPDATING
+From 1.2, 1.3 or 1.4: only TDBBikeLife.asi is new, so just copy that one over the old one.
+Your garage, settings and engine sound picks all stay. (Copying everything over works too, but it puts your
+engine sound picks back to how they came.)
 
 LAUNCHERS
 Works on VODKA, VIctory Bogdy v3.4.1 and VISE. Others may work too.
+
+NEW IN 1.5
+- Fixed the custom bikes not spawning when another mod uses the same part of the game. They now share it.
+- bikes.log says when that happens.
 
 NEW IN 1.4
 - Works with VISE.
@@ -76,6 +83,6 @@ Delete TDBBikeLife.asi and the TDBBikeLife folder.
 
 PROBLEMS
 Send ViceHook.log from the mods folder (vise.log on VISE), and bikes.log from the TDBBikeLife folder if it is there.
-Say which launcher you use and its version.
+Say which launcher you use and its version, and which other mods you have in.
 
 Credits are in CREDITS.txt. Socials: YouTube @TheDonBro, TikTok @TheDonBro, Instagram @TheDonBroo

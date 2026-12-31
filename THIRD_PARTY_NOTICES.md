@@ -1,8 +1,8 @@
 # Third-party material
 
-The vehicle table (`SDK/inc/spawnlist.h`), the ViceHook SDK, and the way My Garage reads and puts back parts come from
+The vehicle table (`spawnlist.h`), the ViceHook SDK, and the way My Garage reads and puts back parts come from
 **ViceHook** by Ethan Aldrich (https://github.com/0x000NULL/vicehook), used under the MIT licence below.
-The GTA VI native names in `SDK/inc/natives.h` come from the GTA VI NativeDB (CC BY 4.0), see ViceHook's NOTICE.md.
+The GTA VI native names in `natives.h` come from the GTA VI NativeDB (CC BY 4.0), see ViceHook's NOTICE.md.
 
 MIT License
 
