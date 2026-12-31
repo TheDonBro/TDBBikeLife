@@ -4,15 +4,25 @@ TDB BIKE LIFE by The Don Bro
 For GTA 6 story mode on PC, game build 1.0.2.1. Offline only.
 
 INSTALL
+With ViceHook (VODKA, VIctory Bogdy and most others)
 1. Install ViceHook first, 0.29.2 or newer: https://github.com/0x000NULL/vicehook/releases/latest
 2. Put TDBBikeLife.asi and the TDBBikeLife folder in the same mods folder as ViceHook.dll.
-3. Start the game. Open the menu with F1, or RB + X on a pad.
+
+With VISE
+1. Install VISE first: https://github.com/letilav0/VISE/releases/latest
+2. Put TDBBikeLife.asi and the TDBBikeLife folder in VISE's plugins folder.
+   VISE comes with its own ViceHook, so don't install the other one as well.
+
+Then start the game and open the menu with F1, or RB + X on a pad.
 
 Updating from an older version: copy everything over the old files. Your garage and settings stay.
 
 LAUNCHERS
-Tested on VODKA and VIctory Bogdy v3.4.1. Others may work too.
-Made for ViceHook. VISE is not tested: it has a ViceHook of its own, so don't install both.
+Works on VODKA, VIctory Bogdy v3.4.1 and VISE. Others may work too.
+
+NEW IN 1.4
+- Works with VISE.
+- Fixed a crash with VISE.
 
 NEW IN 1.3
 - The custom bikes have the right paint on VIctory Bogdy v3.4.1.
@@ -65,7 +75,7 @@ UNINSTALL
 Delete TDBBikeLife.asi and the TDBBikeLife folder.
 
 PROBLEMS
-Send ViceHook.log from the mods folder, and bikes.log from the TDBBikeLife folder if it is there.
+Send ViceHook.log from the mods folder (vise.log on VISE), and bikes.log from the TDBBikeLife folder if it is there.
 Say which launcher you use and its version.
 
 Credits are in CREDITS.txt. Socials: YouTube @TheDonBro, TikTok @TheDonBro, Instagram @TheDonBroo

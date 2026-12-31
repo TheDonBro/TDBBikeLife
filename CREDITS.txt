@@ -42,6 +42,7 @@ TOOLS AND CODE
 
 TESTING
   ravenyuuu - tested the VIctory Bogdy v3.4.1 paint fix, build after build
+  I--Am--Legend920 - tested VISE support for 1.4 and helped track down the crash
 
 
 This is a free, fan-made mod.

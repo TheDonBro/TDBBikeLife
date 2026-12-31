@@ -1485,6 +1485,11 @@ namespace {
     uint64_t ModelKeyFromName(const std::string& name);
     std::string AddOnCarName(uint64_t key, std::string* donor = nullptr);    // donor: gets the game vehicle it was built on
     template <class F> F VhProc(const char* name);
+    void* GameFnAny(const char* name);                    // gameFn, and where it gives nothing (VISE's does), found here
+    void* (*PatternAny())(const char*, int*);             // patternFind, or our own under VISE
+    // An entity's thing in the game, and that one's skeleton. It can be gone the next moment, or be none that has one: then nothing
+    void* ThingOf(void* (__fastcall* ref)(const Entity*), const Entity* e) { __try { return ref ? ref(e) : nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; } }
+    void* BonesOf(void* (__fastcall* skeleton)(void*), void* thing) { __try { return skeleton && thing ? skeleton(thing) : nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; } }
     typedef BOOL(*FnSeatTurn)(Entity, int, float, float, float);
     typedef void (*FnSeatClear)(Entity, int);
     int g_seatTag[kSeatN] = {};
@@ -1575,7 +1580,6 @@ namespace {
     void SeatFixWatch(Entity ped);
     void SeatListWatch(Entity ped);
     void SeatFindWatch(Entity ped);
-    void SeatTellWatch(Entity ped);
     // ---- Holding her bones. ViceHook's own calls for turning a bone look up every bone's memory twice a frame, which takes 50 ms
     // here. So a small piece of code of our own sits on the same call (the pose pass's fetch of one bone's pose). It writes down
     // the game's pose of the listed bones, and puts ours in its place. It lives in memory of its own, for good: a reload of the
@@ -1999,7 +2003,10 @@ namespace {
         char said[600] = {};
         sprintf_s(said, sizeof(said), "TDBBike sit down: second way %s, %d of 6 early look-ups ready, %d taken over from an older build", second ? "ready" : "NOT ready", took6, taken);
         logLine(said);
-        if (!second || took6 < 6) { SeatHalf(); }
+        uint8_t begins2[2] = {};
+        const bool others = !second && took6 == 6 && mem(base + 0x48AB040, begins2, 2) && (begins2[0] == 0xE9 || (begins2[0] == 0xFF && begins2[1] == 0x25));
+        if (others) { logLine("TDBBike sit down: another mod (an emote mod, for one) is on the pose code too, so hair, chains and clothes can stay behind"); }
+        else if (!second || took6 < 6) { SeatHalf(); }
         return true;
     }
     // The bones to hold: hers from the list above, and any that sit between them
@@ -2028,7 +2035,7 @@ namespace {
         typedef void* (*FnGame)(const char*);
         typedef void* (__fastcall* FnRef)(const Entity*);
         typedef void* (__fastcall* FnSkel)(void*);
-        static const FnGame fn = VhProc<FnGame>("gameFn");
+        static const FnGame fn = reinterpret_cast<FnGame>(&GameFnAny);
         static const FnRef ref = fn ? reinterpret_cast<FnRef>(fn("entity.ref")) : nullptr;
         static const FnSkel skeleton = fn ? reinterpret_cast<FnSkel>(fn("ped.skeleton")) : nullptr;
         void* const e = ref && skeleton ? ref(&ped) : nullptr;
@@ -2066,7 +2073,7 @@ namespace {
         typedef void* (*FnBase)();
         typedef void* (__fastcall* FnRef)(const Entity*);
         typedef void* (__fastcall* FnSkel)(void*);
-        static const FnGame fn = VhProc<FnGame>("gameFn");
+        static const FnGame fn = reinterpret_cast<FnGame>(&GameFnAny);
         static const FnBase baseOf = VhProc<FnBase>("getGameBase");
         static const FnRef ref = fn ? reinterpret_cast<FnRef>(fn("entity.ref")) : nullptr;
         g_seatBars = SeatBars{};
@@ -2160,7 +2167,7 @@ namespace {
     bool SeatFindSlots(Entity ped) {
         typedef void* (__fastcall* FnRef)(const Entity*);
         typedef void* (__fastcall* FnSkel)(void*);
-        const FnGameFn fn = VhProc<FnGameFn>("gameFn");
+        const FnGameFn fn = reinterpret_cast<FnGameFn>(&GameFnAny);
         const FnSeatMem mem = VhProc<FnSeatMem>("memRead");
         const FnRef ref = fn ? reinterpret_cast<FnRef>(fn("entity.ref")) : nullptr;
         const FnSkel skeleton = fn ? reinterpret_cast<FnSkel>(fn("ped.skeleton")) : nullptr;
@@ -3983,7 +3990,6 @@ namespace {
         s_w = ease(s_ramp);
         s_calm = s_w > 0.98f ? s_calm + 1 : 0;
         if (g_seatActive) { SeatFixWatch(ped); }
-        if (s_calm == 40) { SeatTellWatch(ped); }
         if (s_check < (kSeatDebug ? 6 : 3) && s_calm >= 20 && s_calm % 12 == 0) {
             if (s_check % 3 == 0) { for (int k = g_seatBodyN; k < g_seatSlotN; ++k) { g_seatSlot[k].off = 9.0f; } }
             if (SeatHeadLook(ped, false) && ++s_check % 3 == 0) {
@@ -4584,11 +4590,10 @@ namespace {
     uint64_t ParkSkeleton(Entity ped) {
         typedef void* (__fastcall* FnRef)(const Entity*);
         typedef void* (__fastcall* FnSkel)(void*);
-        static const FnGameFn fn = VhProc<FnGameFn>("gameFn");
+        static const FnGameFn fn = reinterpret_cast<FnGameFn>(&GameFnAny);
         static const FnRef ref = fn ? reinterpret_cast<FnRef>(fn("entity.ref")) : nullptr;
         static const FnSkel skeleton = fn ? reinterpret_cast<FnSkel>(fn("ped.skeleton")) : nullptr;
-        void* const e = ref && skeleton ? ref(&ped) : nullptr;
-        return e ? reinterpret_cast<uint64_t>(skeleton(e)) : 0;
+        return ref && skeleton ? reinterpret_cast<uint64_t>(BonesOf(skeleton, ThingOf(ref, &ped))) : 0;
     }
     void ApplyGodMode(Entity playerPed, bool invincible);
     bool SeatRootDone(Entity ped, SeatM& r, Vector3& p) {               // the root in the finished pose, in the body's own space
@@ -4735,91 +4740,6 @@ namespace {
             s_first = 0.0f;
         }
     }
-    // For the log, while she is held: every bone with a watch's name, in her and in the pieces she wears, and how far each is from the wrist
-    void SeatTellWatch(Entity ped) {
-        static int s_told = 0;
-        const int hand = SeatSlotOf(12);
-        if (!g_seatTable || hand < 0 || s_told >= 1 || !SeatReadDone(ped)) { return; }
-        ++s_told;
-        SeatM r{};
-        float hp[3] = {}, p[3] = {};
-        if (!SeatDoneBone(g_seatSlot[hand].index, r, hp)) { return; }
-        char m[300] = {};
-        int on = 0;
-        for (int k = 0; k < g_seatWatchN; ++k) { if (g_seatWatch[k].on) { ++on; } }
-        sprintf_s(m, sizeof(m), "TDBBike watch: %d bones of its own, %d held; second way put %u, had no place for %u; asked for early %u times; %d body bones; her root is number %d", g_seatWatchN, on, static_cast<unsigned>(g_seatTable->put), static_cast<unsigned>(g_seatTable->none), static_cast<unsigned>(g_seatTable->rawHits[kSeatSlots - 2]), g_seatBodyN, SeatSlotOf(0) >= 0 ? g_seatSlot[SeatSlotOf(0)].id : -1);
-        logLine(m);
-        const uint64_t mine = ParkSkeleton(ped);
-        const SeatDone body = g_seatDone;
-        for (int j = -1; j < 8; ++j) {
-            const uint64_t skel = j < 0 ? mine : g_seatTable->skeleton[j];
-            if (!skel || (j >= 0 && skel == mine)) { continue; }
-            if (j >= 0) {
-                uint64_t at = 0;
-                int32_t n[2] = {};
-                SeatDone its;
-                if (SeatPeek(skel, &at, 8) && SeatPeek(skel + 0x1D4, n, 8) && n[0] > 0 && n[1] >= n[0] && n[1] <= 4000) {
-                    its.all.resize(static_cast<size_t>(n[1]) * 96 + 0x30 + static_cast<size_t>(n[0]) * 2);
-                    if (SeatPeek(at, its.all.data(), its.all.size())) { its.bones = n[0]; its.room = n[1]; }
-                }
-                g_seatDone = its;
-            }
-            std::vector<ParkBone> all;
-            ParkListBones(skel, all);
-            int found = 0;
-            for (const ParkBone& b : all) {
-                if (!SeatWatchName(b.name) || ++found > 6) { continue; }
-                const bool ok = SeatDoneBone(b.index, r, p);
-                sprintf_s(m, sizeof(m), "TDBBike watch: %s %d: %d.%d %s, number %d, under %d, %.2f m from the wrist%s", j < 0 ? "body" : "piece", ValMax(0, j), b.part, b.index, b.name, b.id, b.up,
-                    ok ? SeatFar(MakeVec(p[0], p[1], p[2]), MakeVec(hp[0], hp[1], hp[2])) : -1.0f, ok ? "" : " (no place)");
-                logLine(m);
-            }
-            if (j >= 0 && found > 0 && SeatDoneBone(0, r, p)) {
-                sprintf_s(m, sizeof(m), "TDBBike watch: piece %d: its first bone is at %.3f %.3f %.3f in its own space, turned %.0f degrees", j, p[0], p[1], p[2], SeatAngle(SeatOne(), r) * 57.29578f);
-                logLine(m);
-                const Vector3 wrist = ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, g_seatSlot[hand].index);
-                int lines = 0;
-                const auto look = [&](uint64_t from, int via) {
-                    float v[128] = {};
-                    if (!SeatPeek(from, v, sizeof(v))) { return; }
-                    for (int q = 0; q + 2 < 128 && lines < 14; ++q) {
-                        if (!std::isfinite(v[q]) || !std::isfinite(v[q + 1]) || !std::isfinite(v[q + 2])) { continue; }
-                        const float d = SeatFar(MakeVec(v[q], v[q + 1], v[q + 2]), wrist);
-                        if (!(d < 4.0f)) { continue; }
-                        ++lines;
-                        sprintf_s(m, sizeof(m), "TDBBike watch: piece %d: a place in the world at +%X (through +%X), %.2f m from the wrist", j, q * 4, via, d);
-                        logLine(m);
-                    }
-                    };
-                look(skel, 0xFFF);
-                for (int at = 0; at < 0x200; at += 8) { uint64_t to = 0; if (SeatPeek(skel + static_cast<uint64_t>(at), &to, 8) && to > 0x10000 && to < 0x7FFFFFFF0000ull && (to & 7) == 0) { look(to, at); } }
-            }
-            sprintf_s(m, sizeof(m), "TDBBike watch: %s %d has %d bones in %d parts, %d of a watch", j < 0 ? "body" : "piece", ValMax(0, j), static_cast<int>(all.size()), all.empty() ? 0 : all.back().part + 1, found);
-            logLine(m);
-        }
-        g_seatDone = body;
-        // The face is a thing of its own, whatever watch it is: where is it in the world, and does the game let a script have it?
-        int faces = 0;
-        static Entity things[4000];
-        const int have = WorldListReady() ? ValMin(4000, g_worldGetAll(2, things, 4000)) : -1;
-        const Vector3 wrist = ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, g_seatSlot[hand].index), nose = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(ped, MakeVec(0.0f, 1.0f, 0.0f)), tail = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(ped, MakeVec(0.0f, 0.0f, 0.0f));
-        const float flat = ValMax(0.01f, std::sqrt((nose.x - tail.x) * (nose.x - tail.x) + (nose.y - tail.y) * (nose.y - tail.y)));
-        for (int i = 0; i < have; ++i) {
-            if (!things[i].valid() || !ENTITY::DOES_ENTITY_EXIST(things[i]) || !ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(things[i], ped)) { continue; }
-            std::vector<ParkBone> all;
-            ParkListBones(ParkSkeleton(things[i]), all);
-            const char* name = nullptr;
-            for (const ParkBone& b : all) { if (!name && SeatWatchName(b.name)) { name = b.name; } }
-            if (!name || ++faces > 3) { continue; }
-            const Vector3 q = ENTITY::GET_ENTITY_COORDS(things[i], TRUE), d = MakeVec(q.x - wrist.x, q.y - wrist.y, q.z - wrist.z);
-            // along the way she goes the two may be a frame apart, so what counts is how far it is to the side of that
-            const float along = (d.x * (nose.x - tail.x) + d.y * (nose.y - tail.y)) / flat, far2 = SeatFar(d, Vector3{});
-            sprintf_s(m, sizeof(m), "TDBBike watch: face %s, %.2f m from the wrist, %.2f m not counting front to back", name, far2, std::sqrt(ValMax(0.0f, far2 * far2 - along * along)));
-            logLine(m);
-        }
-        sprintf_s(m, sizeof(m), "TDBBike watch: fix 5, %d faces on her that a script can have, %d things looked at", faces, have);
-        logLine(m);
-    }
     int g_seatWhereNext = -1;
     bool g_seatWhereNot[192] = {};
     // Keeps the piece of code told which body is ours and which are other people's. In the pose pass there is nothing at hand that says so
@@ -4829,11 +4749,11 @@ namespace {
     bool SeatPersonOf(Entity ped, SeatPerson& p) {
         typedef void* (__fastcall* FnRef)(const Entity*);
         typedef void* (__fastcall* FnSkel)(void*);
-        static const FnGameFn fn = VhProc<FnGameFn>("gameFn");
+        static const FnGameFn fn = reinterpret_cast<FnGameFn>(&GameFnAny);
         static const FnRef ref = fn ? reinterpret_cast<FnRef>(fn("entity.ref")) : nullptr;
         static const FnSkel skeleton = fn ? reinterpret_cast<FnSkel>(fn("ped.skeleton")) : nullptr;
-        void* const e = ref && skeleton ? ref(&ped) : nullptr;
-        const uint64_t skel = e ? reinterpret_cast<uint64_t>(skeleton(e)) : 0;
+        void* const e = ref && skeleton ? ThingOf(ref, &ped) : nullptr;
+        const uint64_t skel = e ? reinterpret_cast<uint64_t>(BonesOf(skeleton, e)) : 0;
         uint64_t pose = 0;
         if (!skel || !SeatPeek(skel, &pose, 8) || !pose) { return false; }
         p.key[0] = skel;
@@ -5267,8 +5187,8 @@ namespace {
         out.clear();
         if (!s_tried) {
             s_tried = true;
-            const FnGame fn = VhProc<FnGame>("gameFn");
-            const FnFind find = VhProc<FnFind>("patternFind");
+            const FnGame fn = reinterpret_cast<FnGame>(&GameFnAny);
+            const FnFind find = reinterpret_cast<FnFind>(PatternAny());
             void* const ref = fn ? fn("entity.ref") : nullptr;
             uint8_t begins[10] = {};
             const uint8_t want[6] = { 0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8 };
@@ -7185,6 +7105,114 @@ namespace {
         PlayMenuSound(Sfx::Open);
     }
 
+    // ---- VISE (vise_core.dll) brings a ViceHook.dll of its own. What it does not do the way ViceHook does is done here: its gameFn
+    // is empty, and it neither looks for anything in the game nor puts hooks in as long as a mod's ViceHookOnLoad runs.
+    bool OnVise() { static const bool s_is = GetModuleHandleW(L"vise_core.dll") != nullptr; return s_is; }
+    // Looks for bytes in one stretch of memory that can be read. The longest run of known bytes is looked for by its first four
+    void OwnSearch(const uint8_t* lo, const uint8_t* hi, const std::vector<int>& pat, size_t run, size_t runLen, std::vector<uint8_t*>& out) {
+        if (static_cast<size_t>(hi - lo) < pat.size() || runLen < 4) { return; }
+        uint8_t w[4] = {};
+        for (size_t i = 0; i < 4; ++i) { w[i] = static_cast<uint8_t>(pat[run + i]); }
+        uint32_t want = 0;
+        std::memcpy(&want, w, 4);
+        const uint8_t* const last = hi - pat.size();
+        for (const uint8_t* m = lo; m <= last; ++m) {
+            uint32_t is = 0;
+            std::memcpy(&is, m + run, 4);
+            if (is != want) { continue; }
+            size_t k = 0;
+            while (k < pat.size() && (pat[k] < 0 || m[k] == pat[k])) { ++k; }
+            if (k == pat.size()) { out.push_back(const_cast<uint8_t*>(m)); if (out.size() >= 16) { return; } }
+        }
+    }
+    void* OwnPattern(const char* bytes, int* count) {       // as ViceHook's patternFind: the first one, and how many (16 at most)
+        if (count) { *count = 0; }
+        std::vector<int> pat;
+        for (const char* p = bytes; p && *p;) {
+            if (*p == ' ') { ++p; continue; }
+            if (*p == '?') { pat.push_back(-1); while (*p == '?') { ++p; } continue; }
+            char two[3] = { p[0], p[1], 0 };
+            pat.push_back(static_cast<int>(std::strtoul(two, nullptr, 16)));
+            p += p[1] ? 2 : 1;
+        }
+        size_t run = 0, runLen = 0;
+        for (size_t i = 0; i < pat.size();) {
+            size_t j = i;
+            while (j < pat.size() && pat[j] >= 0) { ++j; }
+            if (j - i > runLen) { run = i; runLen = j - i; }
+            i = j == i ? i + 1 : j;
+        }
+        const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
+        const uint64_t base = baseOf ? static_cast<uint64_t>(baseOf()) : 0;
+        if (!base || runLen < 4) { return nullptr; }
+        // the game's code, by its sections. In each, the stretches that can be read
+        struct Part { uint64_t at, size; };
+        std::vector<Part> parts;
+        uint32_t pe = 0, sig = 0;
+        uint16_t sections = 0, optional = 0;
+        if (SeatPeek(base + 0x3C, &pe, 4) && pe < 0x1000 && SeatPeek(base + pe, &sig, 4) && sig == 0x4550 && SeatPeek(base + pe + 6, &sections, 2) && SeatPeek(base + pe + 20, &optional, 2)) {
+            for (int i = 0; i < sections && i < 96; ++i) {
+                uint32_t h[10] = {};
+                if (SeatPeek(base + pe + 24 + optional + 40ull * i, h, 40) && (h[9] & 0x20000000u) && h[2] && h[3] && h[3] < 0x20000000u) { parts.push_back(Part{ base + h[3], h[2] }); }
+            }
+        }
+        if (parts.empty()) { return nullptr; }
+        std::vector<uint8_t*> out;
+        for (const Part& part : parts) {
+            const uint64_t end = part.at + part.size;
+            uint64_t from = 0, at = part.at;
+            while (at < end && out.size() < 16) {
+                MEMORY_BASIC_INFORMATION m{};
+                if (VirtualQuery(reinterpret_cast<const void*>(at), &m, sizeof(m)) != sizeof(m) || m.RegionSize == 0) { break; }
+                const uint64_t next = ValMin<uint64_t>(end, reinterpret_cast<uint64_t>(m.BaseAddress) + m.RegionSize);
+                const bool can = m.State == MEM_COMMIT && (m.Protect & (PAGE_NOACCESS | PAGE_GUARD | PAGE_EXECUTE)) == 0;
+                if (can && !from) { from = at; }
+                if (from && (!can || next >= end)) {
+                    OwnSearch(reinterpret_cast<const uint8_t*>(from), reinterpret_cast<const uint8_t*>(can ? next : at), pat, run, runLen, out);
+                    from = 0;
+                }
+                at = next;
+            }
+        }
+        if (count) { *count = static_cast<int>(out.size()); }
+        return out.empty() ? nullptr : out.front();
+    }
+    void* (*PatternAny())(const char*, int*) { return OnVise() ? &OwnPattern : VhProc<void* (*)(const char*, int*)>("patternFind"); }
+    // The functions of the game that are asked for by name. The bytes and the places are from ViceHook's patterns.cpp (MIT), build 1.0.2.1
+    void* GameFnAny(const char* name) {
+        const auto theirs = VhProc<void* (*)(const char*)>("gameFn");
+        if (void* const at = theirs ? theirs(name) : nullptr) { return at; }
+        if (!OnVise()) { return nullptr; }
+        struct Known { const char* name; const char* bytes; uint32_t rva; };
+        static const Known kKnown[2] = {
+            { "entity.ref", "56 48 83 EC 20 E8 ? ? ? ? 48 85 C0 74 1E 48 89 C6 48 8B 00 BA 59 16 82 94 48 89 F1 FF 50 08 84 C0 74 09 48 89 F0", 0x526E340 },
+            { "ped.skeleton", "56 48 83 EC 20 48 89 CE E8 43 00 00 00 48 85 C0 74 1E 48 8B 88 70 01 00 00 48 8B 90 A0 01 00 00 E8 ? ? ? ? 48 85 C0 74 06 48 83 C4 20 5E C3 48 8B 8E F0 00 00 00", 0x4E258A0 },
+        };
+        static void* s_at[2] = {};
+        static bool s_looked[2] = {};
+        for (int i = 0; i < 2; ++i) {
+            if (std::strcmp(name, kKnown[i].name) != 0) { continue; }
+            if (!s_looked[i]) {
+                s_looked[i] = true;
+                int n = 0;
+                void* const at = OwnPattern(kKnown[i].bytes, &n);
+                if (at && n == 1) { s_at[i] = at; }
+                else {           // another mod's jump on its first bytes: it can be called all the same, where it is known to be
+                    const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
+                    const auto version = VhProc<uint32_t(*)()>("getGameVersion");
+                    const uint64_t there = baseOf ? static_cast<uint64_t>(baseOf()) + kKnown[i].rva : 0;
+                    uint8_t b[2] = {};
+                    if (n == 0 && there > kKnown[i].rva && version && version() == 1794606036 && SeatPeek(there, b, 2) && (b[0] == 0xE9 || (b[0] == 0xFF && b[1] == 0x25))) { s_at[i] = reinterpret_cast<void*>(there); }
+                }
+                char m[120] = {};
+                sprintf_s(m, sizeof(m), "TDBBike on VISE: %s %s", name, s_at[i] ? "found" : "NOT found");
+                logLine(m);
+            }
+            return s_at[i];
+        }
+        return nullptr;
+    }
+
     // =========================================================================
     // The bikes in TDBBikeLife\Bikes, put into the game as it starts. How the game takes in a streamed file, and how a file
     // from a folder goes in with them or in place of one, is from vicerpf-modloader by Ethan Aldrich (MIT, see
@@ -7244,6 +7272,11 @@ namespace {
     uint8_t* g_bkRegisterAt = nullptr;
     bool g_bkResources = false;
     std::atomic<bool> g_bkInStartup{ false };
+    std::atomic<DWORD> g_bkStarter{ 0 };                     // the thread that puts the bikes in, while it does so beside the game (BikesBegin)
+    void BkAwait() {                                          // the game came while that is only half done: it waits, for a few seconds at most
+        const DWORD me = GetCurrentThreadId();
+        for (int i = 0; i < 5000; ++i) { const DWORD who = g_bkStarter.load(); if (who == 0 || who == me) { return; } Sleep(1); }
+    }
     std::mutex g_bkLock, g_bkLogLock;
     std::string g_bkDir;                 // ...\TDBBikeLife
     std::vector<std::string> g_bkBikes;  // the ones that go in
@@ -7391,6 +7424,7 @@ namespace {
     extern std::atomic<int> g_bkSoundState;
     extern FnBkPackOpen g_bkPackOpen;
     uint64_t BkOnStartup() {
+        BkAwait();
         g_bkInStartup = true;
         const uint64_t r = g_bkStartup();
         g_bkInStartup = false;
@@ -7412,6 +7446,7 @@ namespace {
     }
     bool BkMakeContent(void* pack, uint32_t handle);
     uint32_t* BkOnRegister(uint32_t* out, uint32_t handle) {
+        BkAwait();
         if (!g_bk->prepared) { BkPrepare(); }
         uint32_t type = 0xFFFFFFFFu;
         BkFile* swapped = nullptr;
@@ -7562,7 +7597,7 @@ namespace {
         if (!g_bkGiven[i].exchange(true)) { BkLog("textures: the game was given the list of %s, %u of them", std::strrchr(g_bk->f[i].path, '\\') + 1, to->n); }
     }
     void BkTexturesStart() {
-        const FnBkPattern find = VhProc<FnBkPattern>("patternFind");
+        const FnBkPattern find = reinterpret_cast<FnBkPattern>(PatternAny());
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         int a = 0, b = 0, c = 0;
         uint8_t* count = static_cast<uint8_t*>(find("48 83 EC 28 48 8B 01 41 89 D0 48 BA EC FF 03 48 97 7D C2 97 FF 90 F8 03 00 00", &a));
@@ -7645,7 +7680,7 @@ namespace {
         }
     }
     bool BkFind() {
-        const FnBkPattern find = VhProc<FnBkPattern>("patternFind");
+        const FnBkPattern find = reinterpret_cast<FnBkPattern>(PatternAny());
         if (!find) { BkLog("STOPPED: this ViceHook is too old"); return false; }
         const auto one = [&](const char* what, const char* bytes) {
             int n = 0;
@@ -7661,7 +7696,7 @@ namespace {
         }
         uint8_t* const single = one("reads single files", "56 57 53 48 83 EC 20 48 89 CE 48 89 D7 48 89 D1 B2 01 E8 ? ? ? ? 48 85 C0 74 ? 48 89 C3 48 8B 00 48 89 D9 FF 90 D0 01 00 00 84 C0 75 07 48 8B 1D");
         uint8_t* const sets = one("the start-up files", "48 83 EC 28 48 8D 4C 24 20 E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 48 8D 0D");
-        if (!reg || !single || !sets) { BkLog("STOPPED: this is a build of the game the loader does not know"); return false; }
+        if (!reg || !single || !sets) { BkLog("STOPPED: this is a build of the game the loader does not know, or it could not be searched (%s)", OnVise() ? "VISE" : "ViceHook"); return false; }
         const uint8_t* const after = reg + 50;
         const bool store = after[0] == 0x89 && after[1] == 0xC1 && after[2] == 0xE8 && after[7] == 0x48 && after[8] == 0x85 && after[9] == 0xC0 && after[10] == 0x74
             && std::memcmp(reg + 0xBE, "\xFF\x90\xC8\x00\x00\x00", 6) == 0 && std::memcmp(reg + 0xED, "\xFF\x50\x10", 3) == 0;
@@ -8049,7 +8084,7 @@ namespace {
         for (const std::string& b : g_bkBikes) { any = any || GetFileAttributesA((g_bkDir + "\\Bikes\\" + b + "\\handling.bin").c_str()) != INVALID_FILE_ATTRIBUTES; }
         if (!any) { return; }
         if (g_bk->handling == 0) { g_bk->handling = 1; }
-        const FnBkPattern find = VhProc<FnBkPattern>("patternFind");
+        const FnBkPattern find = reinterpret_cast<FnBkPattern>(PatternAny());
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         int a = 0, b = 0, c = 0;
         uint8_t* const get = static_cast<uint8_t*>(find("56 57 53 48 83 EC 30 89 D3 48 89 CE E8 ? ? ? ? 8A 0E 48 83 F8 0F BA 0F 00 00 00 48 0F 42 D0 80 F9 3A", &a));
@@ -8304,7 +8339,7 @@ namespace {
         return true;
     }
     void BkSoundsStart() {
-        const FnBkPattern find = VhProc<FnBkPattern>("patternFind");
+        const FnBkPattern find = reinterpret_cast<FnBkPattern>(PatternAny());
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         int a = 0, b = 0;
         uint8_t* const open = static_cast<uint8_t*>(find("56 48 83 EC 20 48 C7 C0 FF FF FF FF 45 84 C0 74 1F 48 89 CE E8 ? ? ? ? 48 89 F1 89 C2 E8 ? ? ? ? 48 83 F8 01 48 89 C1 48 19 C0 48 09 C8", &a));
@@ -8375,7 +8410,7 @@ namespace {
         const HANDLE any = FindFirstFileA((g_bkDir + "\\Bikes\\*").c_str(), &fd);
         if (any == INVALID_HANDLE_VALUE) { return; }       // no bikes folder: nothing of this runs, and the game is left alone
         FindClose(any);
-        BkLog("TDB Bike Life, bikes of its own (build 35)");
+        BkLog("TDB Bike Life, bikes of its own (build 37)");
         if (GetModuleHandleA("carloader.dll")) { BkLog("STOPPED: carloader.dll runs too. Two loaders can't both change the game's list of vehicles, so this one stays out"); return; }
         if (!BkRead()) { return; }
         g_bk = static_cast<BkTable*>(VirtualAlloc(nullptr, sizeof(BkTable), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -8387,6 +8422,27 @@ namespace {
         else { BkTexturesStart(); BkHandlingStart(); BkSoundsStart(); BkLog("ready, waiting for the game to read its files"); }
         sprintf_s(v, sizeof(v), "%llX", static_cast<unsigned long long>(reinterpret_cast<uint64_t>(g_bk)));
         SetEnvironmentVariableA("TDBBIKELIFE_BIKES", v);
+    }
+
+    // ViceHookOnLoad. Where hooks are shut for as long as that runs (VISE), the bikes go in on a thread of ours right beside it: the
+    // game has not read its files by then, and if it is quicker, it waits (BkAwait)
+    DWORD WINAPI BikesThread(void*) {
+        const ULONGLONG from = GetTickCount64();
+        BikesStart();
+        BkLog("started beside VISE, in %llu ms", GetTickCount64() - from);
+        g_bkStarter = 0;
+        return 0;
+    }
+    void BikesBegin() {
+        if (!OnVise()) { BikesStart(); return; }
+        HMODULE kept = nullptr;          // this mod stays loaded from here on: the thread is in it, and the launcher may be led to it (BkLeadSlot)
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&BikesThread), &kept);
+        DWORD id = 0;
+        const HANDLE h = CreateThread(nullptr, 0, &BikesThread, nullptr, CREATE_SUSPENDED, &id);
+        if (!h) { return; }
+        g_bkStarter = id;
+        ResumeThread(h);
+        CloseHandle(h);
     }
 
     // ---- The bikes' paint goes in where the game asks its storage for a piece of a picture. How the game asks, and how to find
@@ -8771,6 +8827,15 @@ namespace {
         logLine(m);
         return true;
     }
+    // Leads one place of a table of functions to ours
+    bool BkLeadSlot(void** slot, void* ours, void** was) {
+        DWORD kept = 0;
+        if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &kept)) { return false; }
+        *was = *slot;
+        const bool took = InterlockedCompareExchangePointer(slot, ours, *was) == *was;
+        VirtualProtect(slot, sizeof(void*), kept, &kept);
+        return took;
+    }
     bool BkStorageStart() {
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         void* const get = BkStorageGetter();
@@ -8840,11 +8905,15 @@ namespace {
             return false;
         }
         BkOpenPaint();
-        void* const enqueue = (*static_cast<void***>(queue))[3];
+        void** const slot = *static_cast<void***>(queue) + 3;       // all queues have the same table
+        void* const enqueue = *slot;
         BkCall<void>(queue, 8);
         BkCall<uint32_t>(queue, 2);
         std::sort(g_bkPieces.begin(), g_bkPieces.end(), [](const BkPiece& a, const BkPiece& b) { return a.offset < b.offset; });
-        if (!hook(g_hModule, enqueue, reinterpret_cast<void*>(&BkOnEnqueue), reinterpret_cast<void**>(&g_bkEnqueue), nullptr, 0)) { BkLog("PROBLEM: paint: the storage could not be hooked"); return false; }
+        if (!hook(g_hModule, enqueue, reinterpret_cast<void*>(&BkOnEnqueue), reinterpret_cast<void**>(&g_bkEnqueue), nullptr, 0)
+            && !(OnVise() && BkLeadSlot(slot, reinterpret_cast<void*>(&BkOnEnqueue), reinterpret_cast<void**>(&g_bkEnqueue)))) {
+            BkLog("PROBLEM: paint: the storage could not be hooked"); return false;
+        }
         BkLog("paint: watching the game's storage, %zu pieces", g_bkPieces.size());
         char m[96] = {};
         sprintf_s(m, sizeof(m), "TDBBike paint: on, watching for %zu pieces", g_bkPieces.size());
@@ -9663,7 +9732,8 @@ namespace {
 
     void ScriptMain() {
         LoadConfig();
-        logLine("TDBBike: build 35 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
+        logLine("TDBBike: build 37 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
+        while (g_bkStarter.load() != 0 && g_running.load(std::memory_order_acquire)) { WAIT(0); }
         SeatMoverStart();
         SoundsRead();
         EngGuardStart();
@@ -9725,4 +9795,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID ending) {
 }
 
 // ViceHook calls this once the mod is loaded, long before the game is
-extern "C" __declspec(dllexport) void ViceHookOnLoad() { TidyFolder(); BikesStart(); }
+extern "C" __declspec(dllexport) void ViceHookOnLoad() { TidyFolder(); BikesBegin(); }
