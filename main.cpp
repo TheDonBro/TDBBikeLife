@@ -8079,6 +8079,92 @@ namespace {
         }
         return g_bk->handling == 2 && g_bk->device.nameOffset == static_cast<int32_t>(n - k + 1) ? static_cast<void*>(&g_bk->device) : theirs;
     }
+    // ---- Another mod may have its jump on a function of the game before this one looks for it. Such a jump is one instruction, so another
+    // one can go over it in one write, and what it led to is gone on to afterwards.
+    uint64_t BkJumpAt(uint64_t at) {              // where the jump at AT leads to, 0 if there is none
+        uint8_t b[6] = {};
+        int32_t rel = 0;
+        uint64_t to = 0;
+        if (!SeatPeek(at, b, 6)) { return 0; }
+        if (b[0] == 0xE9) { std::memcpy(&rel, b + 1, 4); return at + 5 + static_cast<int64_t>(rel); }
+        if (b[0] == 0xFF && b[1] == 0x25) { std::memcpy(&rel, b + 2, 4); return SeatPeek(at + 6 + static_cast<int64_t>(rel), &to, 8) ? to : 0; }
+        return 0;
+    }
+    std::string BkJumpOwner(uint64_t at) {        // the file whose code the jump at AT ends in
+        for (int i = 0; i < 6; ++i) {
+            const uint64_t to = BkJumpAt(at);
+            if (!to) { break; }
+            at = to;
+        }
+        HMODULE m = nullptr;
+        char path[MAX_PATH] = {};
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(at), &m) || !m || !GetModuleFileNameA(m, path, MAX_PATH - 1)) { return "a mod that can't be told"; }
+        const char* const name = std::strrchr(path, '\\');
+        return name ? name + 1 : path;
+    }
+    uint8_t* BkRoomNear(uint64_t at) {            // a page a short jump from AT can reach
+        for (uint64_t far_ = 0x10000; far_ < 0x70000000ull; far_ += 0x10000) {
+            for (int side = 0; side < 2; ++side) {
+                if (side && at < far_ + 0x10000) { continue; }
+                const uint64_t want = (side ? at - far_ : at + far_) & ~0xFFFFull;
+                MEMORY_BASIC_INFORMATION m{};
+                if (VirtualQuery(reinterpret_cast<const void*>(want), &m, sizeof(m)) != sizeof(m) || m.State != MEM_FREE) { continue; }
+                if (void* const got = VirtualAlloc(reinterpret_cast<void*>(want), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) { return static_cast<uint8_t*>(got); }
+            }
+        }
+        return nullptr;
+    }
+    // OURS goes before the jump of another mod at AT. WAS: what that one led to
+    bool BkJumpOver(uint8_t* at, void* ours, void** was) {
+        const uint64_t site = reinterpret_cast<uint64_t>(at);
+        const uint64_t theirs = BkJumpAt(site);
+        if (!theirs || (site & 7) > 3) { return false; }          // it has to be in one piece of eight bytes
+        uint8_t* const room = BkRoomNear(site);
+        if (!room) { return false; }
+        const uint8_t go[6] = { 0xFF, 0x25, 0, 0, 0, 0 };
+        std::memcpy(room, go, 6);
+        std::memcpy(room + 6, &ours, 8);
+        DWORD kept = 0;
+        const int64_t away = static_cast<int64_t>(reinterpret_cast<uint64_t>(room)) - static_cast<int64_t>(site + 5);
+        if (away > 0x7FFFFFFFll || away < -0x7FFFFFFFll || !VirtualProtect(room, 0x1000, PAGE_EXECUTE_READ, &kept)) { VirtualFree(room, 0, MEM_RELEASE); return false; }
+        FlushInstructionCache(GetCurrentProcess(), room, 0x1000);
+        HMODULE stays = nullptr;         // the jump leads here for as long as the game runs
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(ours), &stays);
+        *was = reinterpret_cast<void*>(theirs);
+        volatile LONG64* const word = reinterpret_cast<volatile LONG64*>(site & ~7ull);
+        const int32_t rel = static_cast<int32_t>(away);
+        bool done = false;
+        if (VirtualProtect(const_cast<LONG64*>(word), 8, PAGE_EXECUTE_READWRITE, &kept)) {
+            const LONG64 old = *word;
+            LONG64 fresh = old;
+            uint8_t* const b = reinterpret_cast<uint8_t*>(&fresh) + (site & 7);
+            b[0] = 0xE9;
+            std::memcpy(b + 1, &rel, 4);
+            done = BkJumpAt(site) == theirs && InterlockedCompareExchange64(word, fresh, old) == old;
+            VirtualProtect(const_cast<LONG64*>(word), 8, kept, &kept);
+            FlushInstructionCache(GetCurrentProcess(), at, 8);
+        }
+        if (!done) { *was = nullptr; VirtualFree(room, 0, MEM_RELEASE); }
+        return done;
+    }
+    // The game's function that says which device a file is on, with another mod's jump on its first bytes: told by what comes after them
+    uint8_t* BkDeviceTaken(FnBkPattern find) {
+        constexpr uint8_t kAfter[18] = { 0x8A, 0x0E, 0x48, 0x83, 0xF8, 0x0F, 0xBA, 0x0F, 0, 0, 0, 0x48, 0x0F, 0x42, 0xD0, 0x80, 0xF9, 0x3A };
+        const auto right = [&](uint64_t at) { uint8_t x[18] = {}; return BkJumpAt(at) && SeatPeek(at + 17, x, 18) && std::memcmp(x, kAfter, 18) == 0; };
+        int n = 0;
+        const uint64_t after = reinterpret_cast<uint64_t>(find("8A 0E 48 83 F8 0F BA 0F 00 00 00 48 0F 42 D0 80 F9 3A", &n));
+        if (after && n == 1 && right(after - 17)) { return reinterpret_cast<uint8_t*>(after - 17); }
+        const auto baseOf = VhProc<uintptr_t(*)()>("getGameBase");
+        const uint64_t base = baseOf ? static_cast<uint64_t>(baseOf()) : 0;
+        if (base && right(base + 0x968490)) { return reinterpret_cast<uint8_t*>(base + 0x968490); }      // Xbox Series 1.0.2.1
+        uint8_t b[16] = {};
+        if (base && SeatPeek(base + 0x968490, b, 16)) {
+            std::string t;
+            for (const uint8_t v : b) { char h[4] = {}; sprintf_s(h, sizeof(h), " %02X", v); t += h; }
+            BkLog("handling: at the known place, %d alike:%s", n, t.c_str());
+        }
+        return nullptr;
+    }
     void BkHandlingStart() {
         bool any = false;
         for (const std::string& b : g_bkBikes) { any = any || GetFileAttributesA((g_bkDir + "\\Bikes\\" + b + "\\handling.bin").c_str()) != INVALID_FILE_ATTRIBUTES; }
@@ -8087,7 +8173,11 @@ namespace {
         const FnBkPattern find = reinterpret_cast<FnBkPattern>(PatternAny());
         const FnBkHook hook = VhProc<FnBkHook>("hookInstall");
         int a = 0, b = 0, c = 0;
-        uint8_t* const get = static_cast<uint8_t*>(find("56 57 53 48 83 EC 30 89 D3 48 89 CE E8 ? ? ? ? 8A 0E 48 83 F8 0F BA 0F 00 00 00 48 0F 42 D0 80 F9 3A", &a));
+        uint8_t* get = static_cast<uint8_t*>(find("56 57 53 48 83 EC 30 89 D3 48 89 CE E8 ? ? ? ? 8A 0E 48 83 F8 0F BA 0F 00 00 00 48 0F 42 D0 80 F9 3A", &a));
+        if (!get) {
+            get = BkDeviceTaken(find);
+            if (get) { a = 1; BkLog("handling: %s has a hook on the game's file function already, so ours goes before it", BkJumpOwner(reinterpret_cast<uint64_t>(get)).c_str()); }
+        }
         uint8_t* const fix = static_cast<uint8_t*>(find("41 56 56 57 53 48 83 EC 28 48 89 CB 4C 89 C1 4C 89 C7 48 89 D6 E8 ? ? ? ? 4C 8D 35 ? ? ? ? 84 C0 74 ? 48 85 FF", &b));
         for (int i = 0; get && a == 1 && i < 0x200 && !g_bkDisk; ++i) {
             const uint8_t* const p = get + i;
@@ -8129,7 +8219,11 @@ namespace {
             }
         }
         const bool found = get && a == 1 && g_bkDisk && g_bkRelative && hook;
-        const int on = found ? hook(g_hModule, get, reinterpret_cast<void*>(&BkOnDevice), reinterpret_cast<void**>(&g_bkDevice), nullptr, 0) : 0;
+        int on = found ? hook(g_hModule, get, reinterpret_cast<void*>(&BkOnDevice), reinterpret_cast<void**>(&g_bkDevice), nullptr, 0) : 0;
+        if (found && !on) {           // one mod a function is all the launcher does
+            on = BkJumpOver(get, reinterpret_cast<void*>(&BkOnDevice), reinterpret_cast<void**>(&g_bkDevice)) ? 1 : 0;
+            BkLog(on ? "handling: shared with the other mod" : "PROBLEM: handling: the function could not be shared with the other mod");
+        }
         if (!on) { BkLog("PROBLEM: handling: the game's file functions were not found (%d, %d, disk %d, %d alike, table %d), so the bikes stay locked", get ? a : 0, fix ? b : 0, g_bkDisk ? 1 : 0, c, g_bkRelative ? 1 : 0); }
         else { BkLog("handling: ready, waiting for the game to read its own"); }
     }
@@ -8410,7 +8504,7 @@ namespace {
         const HANDLE any = FindFirstFileA((g_bkDir + "\\Bikes\\*").c_str(), &fd);
         if (any == INVALID_HANDLE_VALUE) { return; }       // no bikes folder: nothing of this runs, and the game is left alone
         FindClose(any);
-        BkLog("TDB Bike Life, bikes of its own (build 37)");
+        BkLog("TDB Bike Life, bikes of its own (build 38)");
         if (GetModuleHandleA("carloader.dll")) { BkLog("STOPPED: carloader.dll runs too. Two loaders can't both change the game's list of vehicles, so this one stays out"); return; }
         if (!BkRead()) { return; }
         g_bk = static_cast<BkTable*>(VirtualAlloc(nullptr, sizeof(BkTable), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -9732,7 +9826,7 @@ namespace {
 
     void ScriptMain() {
         LoadConfig();
-        logLine("TDBBike: build 37 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
+        logLine("TDBBike: build 38 (engine sounds, weather and time, bikes of its own 8, watch fix 5, handling 5)");
         while (g_bkStarter.load() != 0 && g_running.load(std::memory_order_acquire)) { WAIT(0); }
         SeatMoverStart();
         SoundsRead();
